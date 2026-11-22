@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GridBots Replay</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: #14161a; color: #e6e8ec; }
+  main { max-width: 760px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 16px; margin: 4px 0 10px; font-weight: 600; }
+  canvas { width: 100%; height: auto; display: block; background: #0d0f12; border-radius: 6px; touch-action: manipulation; }
+  .bar { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+  button, label.file { background: #2a2f38; color: #e6e8ec; border: 0; border-radius: 6px; padding: 8px 12px; font: inherit; cursor: pointer; }
+  button:active { background: #3a414d; }
+  input[type=range] { flex: 1; min-width: 120px; }
+  .bots { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .bot { background: #1c2026; border-radius: 6px; padding: 6px 8px; }
+  .bot.dead { opacity: .45; }
+  .bot b { font-weight: 600; }
+  .meter { height: 6px; background: #2a2f38; border-radius: 3px; margin-top: 4px; overflow: hidden; }
+  .meter i { display: block; height: 100%; }
+  .small { color: #9aa3b0; font-size: 12px; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">GridBots Replay</h1>
+  <canvas id="c" width="800" height="800"></canvas>
+  <div class="bar">
+    <button id="play">Play</button>
+    <button id="back">-1</button>
+    <button id="fwd">+1</button>
+    <input type="range" id="scrub" min="0" max="0" value="0">
+    <span id="tickLabel" class="small">tick 0</span>
+  </div>
+  <div class="bar">
+    <span class="small">Speed</span>
+    <input type="range" id="speed" min="1" max="12" value="5">
+    <label class="file">Open replay<input type="file" id="file" accept=".json,application/json"></label>
+  </div>
+  <div class="bots" id="bots"></div>
+  <p class="small" id="result"></p>
+</main>
+<script>
+const EMBEDDED = /*EMBED*/null;
+const COLORS = ["#ff5d5d", "#4ee08a", "#5aa2ff", "#d98bff"];
+const ACT = ["wait", "move", "turn", "scan", "scan", "attack", "defend", "refuel"];
+const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+let R = null, frame = 0, playing = false, timer = null, WALLS = new Set();
+
+function load(data) {
+  R = data; frame = 0; stop();
+  WALLS = new Set((R.walls || []).map(w => w[0] + "," + w[1]));
+  document.getElementById("scrub").max = R.frames.length - 1;
+  document.getElementById("title").textContent = R.names.join(" vs ") + "  (seed " + R.seed + (WALLS.size ? ", maze" : "") + ")";
+  const box = document.getElementById("bots");
+  box.innerHTML = "";
+  R.names.forEach((n, i) => {
+    const d = document.createElement("div");
+    d.className = "bot"; d.id = "bot" + i;
+    d.innerHTML = '<b style="color:' + COLORS[i % 4] + '">' + (i + 1) + " " + n + '</b> <span class="small" id="st' + i +
+      '"></span><div class="meter"><i id="m' + i + '" style="background:' + COLORS[i % 4] + '"></i></div>';
+    box.appendChild(d);
+  });
+  show();
+}
+
+// Battery positions at a given frame: initial minus everything picked up so far.
+function batteriesAt(f) {
+  const set = new Map();
+  R.batteries.forEach(b => set.set(b[0] + "," + b[1], b));
+  for (let i = 1; i <= f; i++) (R.frames[i].pick || []).forEach(p => set.delete(p[0] + "," + p[1]));
+  return [...set.values()];
+}
+
+// Walls: dark blue fill with a bright edge wherever a wall meets open floor (Pac-Man style).
+function drawWalls(W, H, S) {
+  if (!WALLS.size) return;
+  const isW = (x, y) => WALLS.has(x + "," + y);
+  g.fillStyle = "#16244a";
+  R.walls.forEach(w => g.fillRect(w[0] * S, w[1] * S, S, S));
+  g.strokeStyle = "#3b6fd6"; g.lineWidth = 2; g.beginPath();
+  R.walls.forEach(([x, y]) => {
+    const l = x * S + 1, t = y * S + 1, r = (x + 1) * S - 1, b = (y + 1) * S - 1;
+    if (!isW(x, y - 1)) { g.moveTo(l, t); g.lineTo(r, t); }
+    if (!isW(x, y + 1)) { g.moveTo(l, b); g.lineTo(r, b); }
+    if (!isW(x - 1, y)) { g.moveTo(l, t); g.lineTo(l, b); }
+    if (!isW(x + 1, y)) { g.moveTo(r, t); g.lineTo(r, b); }
+  });
+  g.stroke();
+}
+
+function show() {
+  if (!R) return;
+  const W = R.w, H = R.h, S = cv.width / W, fr = R.frames[frame];
+  g.clearRect(0, 0, cv.width, cv.height);
+  g.strokeStyle = "#1b1f26"; g.lineWidth = 1;
+  for (let i = 0; i <= W; i++) { g.beginPath(); g.moveTo(i * S, 0); g.lineTo(i * S, H * S); g.stroke(); }
+  for (let j = 0; j <= H; j++) { g.beginPath(); g.moveTo(0, j * S); g.lineTo(W * S, j * S); g.stroke(); }
+
+  drawWalls(W, H, S);
+
+  g.fillStyle = "#f5c542";
+  batteriesAt(frame).forEach(b => { g.fillRect(b[0] * S + S * .3, b[1] * S + S * .3, S * .4, S * .4); });
+
+  // scan / attack targets this tick
+  fr.r.forEach((r, i) => {
+    if (!r[4] && frame > 0 && R.frames[frame - 1].r[i][4] === 0) return;
+    if (r[7] >= 0 && frame > 0) {
+      const att = r[5] === 5;
+      g.fillStyle = att ? "rgba(255,80,80,.28)" : COLORS[i % 4] + "33";
+      g.fillRect(r[7] * S, r[8] * S, S, S);
+    }
+  });
+
+  fr.r.forEach((r, i) => {
+    const col = COLORS[i % 4];
+    if (!r[4]) {
+      // show where it died as a faint X (first frame it is dead only)
+      const prev = frame > 0 ? R.frames[frame - 1].r[i] : null;
+      if (prev && prev[4]) {
+        g.strokeStyle = col; g.lineWidth = 2;
+        const x = prev[0] * S, y = prev[1] * S;
+        g.beginPath(); g.moveTo(x + 4, y + 4); g.lineTo(x + S - 4, y + S - 4);
+        g.moveTo(x + S - 4, y + 4); g.lineTo(x + 4, y + S - 4); g.stroke();
+      }
+      return;
+    }
+    const cx = r[0] * S + S / 2, cy = r[1] * S + S / 2;
+    g.fillStyle = col;
+    g.beginPath(); g.arc(cx, cy, S * .36, 0, 7); g.fill();
+    if (r[9]) { g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, S * .45, 0, 7); g.stroke(); }
+    g.strokeStyle = "#0d0f12"; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + DX[r[2]] * S * .42, cy + DY[r[2]] * S * .42); g.stroke();
+  });
+
+  // hit flashes
+  (fr.hit || []).forEach(h => {
+    const t = fr.r[h[1]];
+    g.strokeStyle = h[2] ? "#fff" : "#7fd";
+    g.lineWidth = 3;
+    g.strokeRect(t[0] * S + 2, t[1] * S + 2, S - 4, S - 4);
+  });
+
+  fr.r.forEach((r, i) => {
+    const el = document.getElementById("bot" + i);
+    el.classList.toggle("dead", !r[4]);
+    const act = frame === 0 ? "" : ACT[r[5]] + (r[5] > 0 && r[5] !== 6 && !r[6] && r[5] !== 3 && r[5] !== 4 ? " (failed)" : "");
+    document.getElementById("st" + i).textContent = r[4] ? ("E " + r[3] + "  " + act) : "destroyed";
+    document.getElementById("m" + i).style.width = Math.max(0, r[3] / R.maxEnergy * 100) + "%";
+  });
+  document.getElementById("scrub").value = frame;
+  document.getElementById("tickLabel").textContent = "tick " + frame + " / " + (R.frames.length - 1);
+  const done = frame === R.frames.length - 1;
+  document.getElementById("result").textContent = done
+    ? "Result: " + R.names.map((n, i) => n + " place " + R.result.ranks[i] + " (" + R.result.kills[i] + " kills)").join(", ")
+    : "";
+}
+
+function step(d) { if (!R) return; frame = Math.max(0, Math.min(R.frames.length - 1, frame + d)); show(); if (frame === R.frames.length - 1) stop(); }
+function stop() { playing = false; clearInterval(timer); document.getElementById("play").textContent = "Play"; }
+function start() {
+  if (!R) return;
+  if (frame >= R.frames.length - 1) frame = 0;
+  playing = true; document.getElementById("play").textContent = "Pause";
+  clearInterval(timer);
+  const sp = +document.getElementById("speed").value;
+  timer = setInterval(() => step(1), Math.round(520 / sp / sp * 3));
+}
+document.getElementById("play").onclick = () => playing ? stop() : start();
+document.getElementById("back").onclick = () => { stop(); step(-1); };
+document.getElementById("fwd").onclick = () => { stop(); step(1); };
+document.getElementById("scrub").oninput = e => { frame = +e.target.value; show(); };
+document.getElementById("speed").oninput = () => { if (playing) start(); };
+document.getElementById("file").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => load(JSON.parse(rd.result));
+  rd.readAsText(f);
+};
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0]; if (!f) return;
+  const rd = new FileReader(); rd.onload = () => load(JSON.parse(rd.result)); rd.readAsText(f);
+});
+if (EMBEDDED) load(EMBEDDED);
+</script>
+</body>
+</html>
