@@ -1,0 +1,13 @@
+# Camper: never moves. Spins in place scanning the tile ahead and counters
+# anything that gets adjacent. Defends right after being hit.
+
+if attacked then
+  defend
+end
+
+scan ahead 1
+if seen == ENEMY then
+  attack
+else
+  turn right
+end

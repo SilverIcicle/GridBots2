@@ -1,0 +1,20 @@
+# Hunter: patrol, check the tile ahead every step, strike anything it finds.
+# Picks up batteries it happens to walk past when energy is not full.
+
+if attacked then
+  turn hit_dir          # face whoever hit us
+  attack
+end
+
+scan ahead 1
+if seen == ENEMY then
+  attack
+elif seen == WALL then
+  turn right
+elif seen == BATTERY and energy < 400 then
+  move
+  refuel
+else
+  if rand(12) == 0 then turn right
+  move
+end

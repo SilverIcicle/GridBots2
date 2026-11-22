@@ -1,0 +1,161 @@
+# Rational, evolved: bots/rational.gb after 300 generations of maze evolution (seed 31).
+# The one real mutation: 'seen == BATTERY' became 'seen >= BATTERY', so an enemy seen
+# on a sweep line is treated like a battery: it walks up to the robot and, when the
+# move is blocked by it, attacks. Evolution turned the forager into a hunter.
+# The other changes are prune removals (code that never mattered in test battles).
+
+if la == 3 then
+  if seen >= BATTERY and gt != 1 then
+    if rf < 4 or energy < 380 then
+      tx = sx
+      ty = sy
+      gt = 1
+      nt = 0
+    else
+      kx = sx
+      ky = sy
+      hk = 1
+    end
+  end
+  if seen == ENEMY and d == 1 then
+    ft = rd + 1
+  end
+  if seen == WALL or seen == ENEMY then
+    mem[rd] = d - 1
+    ray = ray + 1
+    d = 1
+  elif d >= 6 then
+    mem[rd] = 6
+    ray = ray + 1
+    d = 1
+  else
+    d = d + 1
+  end
+  rd = (dir + ray) % 4
+elif la == 5 then
+  rf = rf + 1
+  gt = 0
+  rs = 1
+elif la == 4 then
+  if seen == WALL and gt > 0 then
+    gt = 0
+    rs = 1
+  end
+elif la == 0 then
+  came = -1
+  rs = 1
+end
+if gt > 0 then
+  nt = nt + 1
+  if nt > 60 or gt == 2 and x == tx and y == ty then
+    gt = 0
+    rs = 1
+  end
+elif hk == 1 and energy < 380 then
+  tx = kx
+  ty = ky
+  gt = 1
+  hk = 0
+end
+if rs then
+  ray = 0
+  d = 1
+  rd = dir
+  rs = 0
+end
+if attacked then
+  if dir != hit_dir then
+    turn hit_dir
+    la = 6
+  else
+    attack
+    la = 2
+  end
+elif la == 2 and ok or la == 4 and seen == ENEMY then
+  attack
+  la = 2
+elif ft > 0 then
+  if dir != ft - 1 then
+    turn ft - 1
+    la = 6
+  else
+    attack
+    la = 2
+    ft = 0
+  end
+elif la == 1 and not ok then
+  scan ahead 1
+  la = 4
+elif gt == 1 and x == tx and y == ty then
+  refuel
+  la = 5
+elif gt > 0 then
+  if dir == EAST then
+    if tx <= x then
+      want = -1
+    end
+  elif dir == WEST then
+    if tx >= x then
+      want = -1
+    end
+  elif dir == SOUTH then
+    if ty <= y then
+      want = -1
+    end
+  elif ty >= y then
+    want = -1
+  end
+  if want < 0 then
+    if abs(tx - x) >= abs(ty - y) then
+      want = WEST
+      if tx > x then
+        want = EAST
+      end
+    else
+      want = NORTH
+      if ty > y then
+        want = SOUTH
+      end
+    end
+    turn want
+    la = 6
+  else
+    move
+    la = 1
+  end
+elif ray > 3 then
+  blen = 0
+  if came != NORTH and mem[0] > blen then
+    best = NORTH
+    blen = mem[0]
+  end
+  if came != EAST and mem[1] > blen then
+    best = EAST
+    blen = mem[1]
+  end
+  if came != SOUTH and mem[2] > blen then
+    best = SOUTH
+    blen = mem[2]
+  end
+  if came != WEST and mem[3] > blen then
+    best = WEST
+    blen = mem[3]
+  end
+  tx = x + ((best == EAST) - (best == WEST)) * blen
+  ty = y + ((best == SOUTH) - (best == NORTH)) * blen
+  came = (best + 2) % 4
+  gt = 2
+  nt = 0
+  if dir != best then
+    turn best
+    la = 6
+  else
+    move
+    la = 1
+  end
+else
+  sx = x + ((rd == EAST) - (rd == WEST)) * d
+  sy = y + ((rd == SOUTH) - (rd == NORTH)) * d
+  scan at sx, sy
+  la = 3
+end
