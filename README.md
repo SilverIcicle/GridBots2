@@ -1,5 +1,3 @@
-# GridBots2
-
 GridBots is a programmable robot arena battler with a built-in evolution engine. Four robots fight on
 a 40x40 grid, and nobody steers them: each robot runs a short script written in a small purpose-built
 language. Write the scripts by hand, or let the evolution mode mutate, test and select them over
