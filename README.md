@@ -421,7 +421,7 @@ Keep the engine free of third-party dependencies.
 Ideas on the roadmap: a league with a hall of champions and rating system, multiple lineages evolving in
 parallel, teams and communication between robots, and an idle-game layer on top of long evolution runs.
 License
-Copyright (C) 2026 Curtis.
+Copyright (C) 2026 SilverIcicle.
 GridBots is free software: you can redistribute it and modify it under the terms of the GNU General
 Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
 option) any later version.
