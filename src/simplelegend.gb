@@ -1,0 +1,17 @@
+# GridBots champion #215992 (generation 71943, micro)
+# edits: compare energy > 319 -> energy >= 319
+
+if not ok then
+  build harvester
+  build portal
+  move
+  build shockwave
+  if energy <= 434 then
+    defend
+    build shockwave
+  end
+end
+defend
+if energy >= 319 then
+  attack
+end

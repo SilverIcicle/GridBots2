@@ -1,0 +1,47 @@
+# Scavenger: when energy runs low, probe random tiles nearby for a battery,
+# remember its coordinates, then walk there and refuel. Fights back if hit.
+
+if attacked then
+  turn hit_dir
+  attack
+end
+
+scan ahead 1
+if seen == ENEMY then
+  attack
+end
+
+if energy < 300 and have == 0 then
+  tx = x + rand(21) - 10
+  ty = y + rand(21) - 10
+  scan at tx, ty
+  if seen == BATTERY then
+    bx = tx
+    by = ty
+    have = 1
+  end
+end
+
+if have == 1 then
+  if x == bx and y == by then
+    refuel
+    have = 0
+  else
+    want = dir
+    if x < bx then
+      want = EAST
+    elif x > bx then
+      want = WEST
+    elif y < by then
+      want = SOUTH
+    elif y > by then
+      want = NORTH
+    end
+    if dir != want then turn want
+    move
+  end
+else
+  if seen == WALL then turn right
+  if rand(10) == 0 then turn left
+  move
+end
