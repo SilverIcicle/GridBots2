@@ -21,6 +21,11 @@ enum SeedStream : uint64_t {
     SS_OUTSIDER = 14, // evolution: outsider (gauntlet) battles of a generation
     SS_CONFIRM = 15,  // evolution: fresh battles that confirm a takeover
     SS_PRUNE = 16,    // evolution: battles that check a pruned script still behaves the same
+    SS_NEUTRAL = 17,  // evolution: battles that check a child behaves differently from its parent
+    SS_HOLDOUT = 18,  // evolution: fixed held-out battles (bots selection never sees)
+    SS_HISTORY = 19,  // evolution: fixed battles against archived champions
+    SS_PAST = 20,     // evolution: which archived champions fill gauntlet seats
+    SS_PORTAL = 21,   // where portals send robots
 };
 
 inline uint64_t mix64(uint64_t z) {

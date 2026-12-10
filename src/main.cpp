@@ -1,3 +1,4 @@
+#include <filesystem>
 // gridbots command line: run one battle, run many, or check a script.
 #include "arena.hpp"
 #include "evolve.hpp"
@@ -5,12 +6,15 @@
 #include "score.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <atomic>
@@ -73,8 +77,23 @@ void render(const Arena& a, const std::vector<std::string>& names) {
     const Rules& R = a.rules();
     std::string out = "\x1b[H";
     std::vector<std::string> cells((size_t)R.width * R.height, "\x1b[90m.\x1b[0m");
-    for (auto& w : a.wallList()) cells[w.second * R.width + w.first] = "\x1b[34m#\x1b[0m";
+    for (auto& w : a.wallList()) // built walls in yellow, maze walls in blue
+        cells[w.second * R.width + w.first] = a.wallHp(w.first, w.second) ? "\x1b[33m%\x1b[0m" : "\x1b[34m#\x1b[0m";
     for (auto& b : a.batteryList()) cells[b.second * R.width + b.first] = "\x1b[93m+\x1b[0m";
+    if (R.buildCost > 0) { // mines (hidden from robots) as a dim ',' and turrets as 'T', in the owner's color
+        for (int y = 0; y < R.height; ++y)
+            for (int x = 0; x < R.width; ++x)
+                if (a.mineAt(x, y) >= 0) cells[y * R.width + x] = std::string(kColors[a.mineAt(x, y) % 4]) + ",\x1b[0m";
+        for (auto& t : a.turrets()) cells[t.y * R.width + t.x] = std::string(kColors[t.owner % 4]) + "T\x1b[0m";
+        for (int y = 0; y < R.height; ++y) // tripwires (hidden from robots) as a quote mark
+            for (int x = 0; x < R.width; ++x)
+                if (a.tripAt(x, y) >= 0) cells[y * R.width + x] = std::string(kColors[a.tripAt(x, y) % 4]) + "'\x1b[0m";
+        for (auto& c : a.chargers()) cells[c.y * R.width + c.x] = std::string(kColors[c.owner % 4]) + "C\x1b[0m";
+        for (auto& c : a.clouds())
+            for (int i = 0; i < c.n; ++i) cells[c.y[i] * R.width + c.x[i]] = "\x1b[37m~\x1b[0m";
+    }
+    for (auto& c : a.clones()) // decoy clones: a 'd' in the builder's color
+        if (c.alive) cells[c.y * R.width + c.x] = std::string(kColors[c.owner % 4]) + "d\x1b[0m";
     for (auto& r : a.robots())
         if (r.alive)
             cells[r.y * R.width + r.x] = std::string(kColors[r.id % 4]) + (r.defending ? "O" : kArrows[r.dir]) + "\x1b[0m";
@@ -108,6 +127,30 @@ void printResult(const Arena& a, const std::vector<std::string>& names) {
         const Robot& r = a.robots()[i];
         std::printf("%-5d %-16s %6d %6s %7d %8d %8d %7d\n", rk[i], names[i].c_str(), r.kills,
                     r.alive ? "yes" : "no", r.energy, r.damageDealt, r.refuels, r.strikes);
+    }
+    if (a.rules().buildCost > 0) { // building on: walls built/standing/helped break, mines, turrets
+        std::printf("\n%-16s %6s %8s %6s %6s %6s %8s %6s\n", "Bot", "Walls", "Standing", "Broke", "Mines",
+                    "Blasts", "Turrets", "Shots");
+        for (int i : order) {
+            const Robot& r = a.robots()[i];
+            std::printf("%-16s %6d %8d %6d %6d %6d %8d %6d\n", names[i].c_str(), r.wallsBuilt, r.wallsUp,
+                        r.wallsBroken, r.minesLaid, r.mineHits, r.turretsBuilt, r.turretHits);
+        }
+        std::printf("\n%-16s %6s %7s %8s %7s %6s %6s %6s %8s\n", "Bot", "Decoys", "Struck", "Chargers", "Charged",
+                    "Trips", "Alerts", "Smoke", "Portals");
+        for (int i : order) {
+            const Robot& r = a.robots()[i];
+            std::printf("%-16s %6d %7d %8d %7d %6d %6d %6d %8d\n", names[i].c_str(), r.decoysBuilt, r.decoysStruck,
+                        r.chargersBuilt, r.charged, r.tripsBuilt, r.alerts, r.smokesBuilt, r.portals);
+        }
+        std::printf("\n%-16s %6s %6s %6s %6s %6s %6s %7s %7s %7s %6s\n", "Bot", "Shocks", "SHits", "Snares",
+                    "SnHits", "Bombs", "BHits", "Harv", "HarvE", "Shields", "Blocks");
+        for (int i : order) {
+            const Robot& r = a.robots()[i];
+            std::printf("%-16s %6d %6d %6d %6d %6d %6d %7d %7d %7d %6d\n", names[i].c_str(), r.shockwaves,
+                        r.shockwaveHits, r.snaresLaid, r.snareHits, r.bombsLaid, r.bombHits, r.harvestersBuilt,
+                        r.harvested, r.shieldsBuilt, r.shieldBlocks);
+        }
     }
 }
 
@@ -176,12 +219,12 @@ int cmdMutate(const std::string& path, const std::string& tierName, uint64_t see
     return 0;
 }
 
-volatile bool gStop = false;
-void onSignal(int) { gStop = true; }
+volatile std::sig_atomic_t gStop = 0;
+void onSignal(int) { gStop = 1; }
 
 int cmdEvolve(EvolveSettings s, const std::vector<std::string>& files, const std::string& outDir,
               const std::string& resumeDir, int generations, bool seedGiven) {
-    Evolver ev(s);
+    std::unique_ptr<Evolver> evPtr;
     std::string err, dir;
     if (!resumeDir.empty()) {
         dir = resumeDir;
@@ -192,8 +235,10 @@ int cmdEvolve(EvolveSettings s, const std::vector<std::string>& files, const std
         // The run's own settings win, except how many threads to use this session.
         saved.threads = s.threads;
         s = saved;
-        ev = Evolver(s);
-        ev.resume(nextGen, nextId, champ, prunedId);
+        evPtr = std::make_unique<Evolver>(s);
+        evPtr->resume(nextGen, nextId, champ, prunedId);
+        runLoadArchive(dir, *evPtr);
+        runLoadBest(dir, *evPtr);
         std::printf("resuming %s at generation %d (seed %llu), champion #%d\n", dir.c_str(), nextGen,
                     (unsigned long long)s.seed, champ.id);
     } else {
@@ -203,16 +248,34 @@ int cmdEvolve(EvolveSettings s, const std::vector<std::string>& files, const std
             std::string src;
             if (!readSource(f, src)) return 1;
             srcs.push_back(src);
+            Block ast;
+            CompileError pe;
+            if (parse(src, ast, pe)) { // a start over the size limits gets almost no valid mutations
+                const int n = countStatements(ast), dep = blockDepth(ast);
+                if (n > s.limits.maxStatements)
+                    std::printf("note: %s has %d statements, over max_statements = %d, so most mutations of it are "
+                                "rejected; add --set max_statements=%d\n",
+                                f.c_str(), n, s.limits.maxStatements, n + 50);
+                if (dep > s.limits.maxDepth)
+                    std::printf("note: %s is nested %d deep, over max_depth = %d; add --set max_depth=%d\n", f.c_str(),
+                                dep, s.limits.maxDepth, dep);
+            }
         }
         if (!seedGiven) s.seed = randomSeed();
         dir = outDir.empty() ? "runs/run_" + std::to_string(s.seed) : outDir;
-        ev = Evolver(s);
-        if (!ev.start(srcs, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        evPtr = std::make_unique<Evolver>(s);
+        if (!evPtr->start(srcs, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (!runCreate(dir, s, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("new run in %s, seed %llu, %d rounds per generation\n", dir.c_str(),
                     (unsigned long long)s.seed, s.rounds);
     }
+    Evolver& ev = *evPtr;
     if (!ev.outsiderError().empty()) std::printf("note: %s; outsider rounds are off\n", ev.outsiderError().c_str());
+    if (!ev.holdoutError().empty()) std::printf("note: %s; the holdout check is off\n", ev.holdoutError().c_str());
+    if (!ev.archive().empty()) std::printf("archive: %d past champions\n", (int)ev.archive().size());
+    if (ev.hasBest())
+        std::printf("best so far: #%d, held-out %.2f in generation %d (best.gb)\n", ev.best().id, ev.bestHoldout(),
+                    ev.bestGen());
     std::signal(SIGINT, onSignal);
 
     const int rounds = std::max(1, s.rounds);
@@ -222,7 +285,7 @@ int cmdEvolve(EvolveSettings s, const std::vector<std::string>& files, const std
         GenerationResult r = ev.step();
         runRecord(dir, ev, r);
         ++done;
-        const bool show = r.changed || r.bench >= 0 || r.pruned > 0 || r.failedConfirm > 0 || r.gen % 10 == 0 ||
+        const bool show = r.changed || r.hasBench || r.hasHoldout || r.pruned > 0 || r.failedConfirm > 0 || r.gen % 10 == 0 ||
                           done == generations;
         if (show) {
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -238,8 +301,23 @@ int cmdEvolve(EvolveSettings s, const std::vector<std::string>& files, const std
                 std::printf("  confirmed (+%.2f, %.1f SE)", r.confirmLead, r.confirmLead / std::max(r.confirmSE, 1e-9));
             if (r.failedConfirm > 0) std::printf("  %d failed confirmation", r.failedConfirm);
             if (r.pruned > 0) std::printf("  pruned %d stmts", r.pruned);
-            if (r.bench >= 0) std::printf("  bench %6.2f", r.bench);
+            if (r.hasBench) std::printf("  bench %6.2f", r.bench);
+            if (r.hasHoldout) std::printf("  holdout %6.2f%s", r.holdout, r.newBest ? " (new best)" : "");
+            if (r.neutralBarred > 0) std::printf("  %d identical", r.neutralBarred);
             std::printf("  %.1f gen/s\n", done / std::max(secs, 1e-9));
+            if (!r.history.empty()) {
+                double sum = 0;
+                int losses = 0;
+                const HistoryEntry* worst = &r.history[0];
+                for (auto& h : r.history) {
+                    sum += h.lead;
+                    if (h.lead < -2 * h.se) ++losses;
+                    if (h.lead < worst->lead) worst = &h;
+                }
+                std::printf("           history vs %d past champions: mean %+.2f, worst %+.2f vs #%d (gen %d), "
+                            "clearly behind %d\n",
+                            (int)r.history.size(), sum / r.history.size(), worst->lead, worst->id, worst->gen, losses);
+            }
             std::fflush(stdout);
         }
     }
@@ -256,6 +334,22 @@ int main(int argc, char** argv) {
     DWORD mode = 0;
     if (GetConsoleMode(h, &mode)) SetConsoleMode(h, mode | 0x0004); // enable ANSI colours
 #endif
+    { // outsider/holdout bots given by name: ./bots, then next to the program and its bots folder
+        gb::addBotSearchDir("bots");
+        std::error_code ec;
+#ifdef _WIN32
+        char exeBuf[MAX_PATH] = {};
+        const DWORD exeLen = GetModuleFileNameA(nullptr, exeBuf, MAX_PATH);
+        const auto exeDir = exeLen > 0 ? std::filesystem::path(exeBuf).parent_path()
+                                       : std::filesystem::absolute(argv[0], ec).parent_path();
+#else
+        const auto exeDir = std::filesystem::absolute(argv[0], ec).parent_path();
+#endif
+        if (!ec && !exeDir.empty()) {
+            gb::addBotSearchDir(exeDir.string());
+            gb::addBotSearchDir((exeDir / "bots").string());
+        }
+    }
     const std::string cmd = argc > 1 ? argv[1] : "";
     if (argc < 3 && cmd != "map") { usage(); return argc < 2 ? 0 : 1; }
 
@@ -266,48 +360,80 @@ int main(int argc, char** argv) {
     std::string replayPath, outDir, resumeDir, tier = "micro";
     std::vector<std::string> files;
     std::string err;
+    auto allDigits = [](const char* s) {
+        if (!s || !*s) return false;
+        for (; *s; ++s) if (!std::isdigit((unsigned char)*s)) return false;
+        return true;
+    };
+    auto parseIntArg = [&](int& i, const std::string& opt, int& dst) -> bool {
+        if (i + 1 >= argc) { std::fprintf(stderr, "option %s requires a value\n", opt.c_str()); return false; }
+        const char* v = argv[++i];
+        char* end = nullptr;
+        long x = std::strtol(v, &end, 10);
+        if (end == v || *end) { std::fprintf(stderr, "option %s: bad integer '%s'\n", opt.c_str(), v); return false; }
+        dst = (int)x;
+        return true;
+    };
+    auto needVal = [&](int& i, const std::string& opt, std::string& dst) -> bool {
+        if (i + 1 >= argc) { std::fprintf(stderr, "option %s requires a value\n", opt.c_str()); return false; }
+        dst = argv[++i];
+        return true;
+    };
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
-        auto num = [&](int& dst) { if (i + 1 < argc) dst = std::atoi(argv[++i]); };
-        if (a == "--seed" && i + 1 < argc) {
-            std::string v = argv[++i];
+        if (a == "--seed") {
+            std::string v;
+            if (!needVal(i, a, v)) return 1;
             seedGiven = true;
             if (v == "random") {
                 es.seed = randomSeed();
                 std::printf("random seed: %llu\n", (unsigned long long)es.seed);
-            } else es.seed = std::strtoull(v.c_str(), nullptr, 10);
+            } else if (!applySetting(es, "seed", v, err)) {
+                std::fprintf(stderr, "--seed %s: %s\n", v.c_str(), err.c_str());
+                return 1;
+            }
         }
         else if (a == "--watch") {
             watchMs = 40;
-            if (i + 1 < argc && std::isdigit((unsigned char)argv[i + 1][0])) watchMs = std::atoi(argv[++i]);
+            if (i + 1 < argc && allDigits(argv[i + 1])) watchMs = std::atoi(argv[++i]);
         }
-        else if (a == "--replay" && i + 1 < argc) replayPath = argv[++i];
-        else if (a == "--rounds") num(rounds);
-        else if (a == "--generations") num(generations);
-        else if (a == "--threads") num(es.threads);
-        else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
-        else if (a == "--resume" && i + 1 < argc) resumeDir = argv[++i];
-        else if (a == "--tier" && i + 1 < argc) tier = argv[++i];
-        else if (a == "--config" && i + 1 < argc) {
-            if (!loadSettingsFile(argv[++i], es, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-            seedGiven = true;
+        else if (a == "--replay") { if (!needVal(i, a, replayPath)) return 1; }
+        else if (a == "--rounds") { if (!parseIntArg(i, a, rounds)) return 1; }
+        else if (a == "--generations") { if (!parseIntArg(i, a, generations)) return 1; }
+        else if (a == "--threads") { if (!parseIntArg(i, a, es.threads)) return 1; }
+        else if (a == "--out") { if (!needVal(i, a, outDir)) return 1; }
+        else if (a == "--resume") { if (!needVal(i, a, resumeDir)) return 1; }
+        else if (a == "--tier") { if (!needVal(i, a, tier)) return 1; }
+        else if (a == "--config") {
+            std::string cfg;
+            if (!needVal(i, a, cfg)) return 1;
+            const uint64_t beforeSeed = es.seed;
+            if (!loadSettingsFile(cfg, es, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::string cfgSrc;
+            if (es.seed != beforeSeed || (readFile(cfg, cfgSrc) && cfgSrc.find("seed") != std::string::npos))
+                seedGiven = true;
         }
-        else if (a == "--set" && i + 1 < argc) {
-            std::string kv = argv[++i];
+        else if (a == "--set") {
+            std::string kv;
+            if (!needVal(i, a, kv)) return 1;
             size_t eq = kv.find('=');
             if (eq == std::string::npos || !applySetting(es, kv.substr(0, eq), kv.substr(eq + 1), err)) {
                 std::fprintf(stderr, "--set %s: %s\n", kv.c_str(), eq == std::string::npos ? "expected KEY=VALUE" : err.c_str());
                 return 1;
             }
-            if (kv.substr(0, eq) == "seed") seedGiven = true;
+            std::string k = kv.substr(0, eq);
+            size_t ka = k.find_first_not_of(" \t"), kb = k.find_last_not_of(" \t");
+            if (ka != std::string::npos && k.substr(ka, kb - ka + 1) == "seed") seedGiven = true;
         }
-        else if (a == "--map" && i + 1 < argc) {
-            if (!applySetting(es, "map", argv[++i], err)) { std::fprintf(stderr, "--map: use open or maze\n"); return 1; }
+        else if (a == "--map") {
+            std::string mv;
+            if (!needVal(i, a, mv)) return 1;
+            if (!applySetting(es, "map", mv, err)) { std::fprintf(stderr, "--map: use open or maze\n"); return 1; }
         }
-        else if (a == "--damage") num(rules.attackDamage);
-        else if (a == "--scan-range") num(rules.scanRange);
-        else if (a == "--budget") num(rules.vmBudget);
-        else if (a == "--batteries") num(rules.batteries);
+        else if (a == "--damage") { if (!parseIntArg(i, a, rules.attackDamage)) return 1; }
+        else if (a == "--scan-range") { if (!parseIntArg(i, a, rules.scanRange)) return 1; }
+        else if (a == "--budget") { if (!parseIntArg(i, a, rules.vmBudget)) return 1; }
+        else if (a == "--batteries") { if (!parseIntArg(i, a, rules.batteries)) return 1; }
         else if (a.rfind("--", 0) == 0) { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
         else files.push_back(a);
     }
@@ -336,13 +462,21 @@ int main(int argc, char** argv) {
                     100.0 * n / (rules.width * rules.height), a.batteryList().size());
         return 0;
     }
-    if (cmd == "fmt") return files.empty() ? 1 : cmdFmt(files[0]);
-    if (cmd == "mutate") return files.empty() ? 1 : cmdMutate(files[0], tier, seed, es.limits);
+    if (cmd == "fmt") {
+        if (files.empty()) { std::fprintf(stderr, "give a script file\n"); return 1; }
+        return cmdFmt(files[0]);
+    }
+    if (cmd == "mutate") {
+        if (files.empty()) { std::fprintf(stderr, "give a script file\n"); return 1; }
+        const MutateLimits lim = mutateLimitsFor(es);
+        return cmdMutate(files[0], tier, seed, lim);
+    }
     if (rounds <= 0) rounds = 100;
 
     if (cmd == "check") {
+        if (files.empty()) { std::fprintf(stderr, "give a script file\n"); return 1; }
         Bot b;
-        if (!loadBot(files.empty() ? "" : files[0], b)) return 1;
+        if (!loadBot(files[0], b)) return 1;
         std::printf("%s: ok (%zu instructions, %zu variables)\n", b.path.c_str(), b.prog.code.size(), b.prog.varNames.size());
         return 0;
     }
@@ -378,6 +512,8 @@ int main(int argc, char** argv) {
         if (record) {
             std::ofstream f(replayPath, std::ios::binary);
             f << replay.json(arena);
+            f.close();
+            if (!f) { std::fprintf(stderr, "failed to write replay %s\n", replayPath.c_str()); return 1; }
             std::printf("replay written to %s\n", replayPath.c_str());
         }
         return 0;
@@ -400,8 +536,8 @@ int main(int argc, char** argv) {
             len[r] = arena.tickCount();
         }
     };
-    int threads = es.threads > 0 ? es.threads : defaultThreads();
-    for (int t = 1; t < std::max(1, threads); ++t) pool.emplace_back(work);
+    int threads = std::min(rounds, std::max(1, es.threads > 0 ? es.threads : defaultThreads()));
+    for (int t = 1; t < threads; ++t) pool.emplace_back(work);
     work();
     for (auto& th : pool) th.join();
 

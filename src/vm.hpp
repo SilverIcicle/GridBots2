@@ -7,7 +7,7 @@ namespace gb {
 
 struct Action {
     ActKind kind = ActKind::Idle;
-    int a = 0; // Turn: new absolute direction. ScanAhead/Attack: distance. ScanAt: x.
+    int a = 0; // Turn: new absolute direction. ScanAhead/Attack: distance. ScanAt: x. Build: what (WALL).
     int b = 0; // ScanAt: y.
 };
 

@@ -18,6 +18,9 @@ enum Sense {
     S_ATTACKED, S_HIT_DIR,     // took damage last tick / direction the attacker is in
     S_TICK, S_ALIVE,
     S_WIDTH, S_HEIGHT, S_MAXENERGY,
+    S_TRIPX, S_TRIPY,          // tile where an enemy crossed one of your tripwires last tick, or -1
+    S_CLONE,                   // 1 in a decoy clone, 0 in a player
+    S_ISSHIELDED,              // 1 while this robot's shield is active, 0 otherwise
     S_COUNT
 };
 
@@ -30,13 +33,14 @@ enum class Op : uint8_t {
 };
 
 // Things a robot can do on its turn. Each costs exactly one tick.
-enum class ActKind : uint8_t { Idle, Move, Turn, ScanAhead, ScanAt, Attack, Defend, Refuel };
+// Build is last so older replays and saved action numbers keep their meaning.
+enum class ActKind : uint8_t { Idle, Move, Turn, ScanAhead, ScanAt, Attack, Defend, Refuel, Build };
 
 struct Instr {
     Op op;
+    uint8_t b;
+    uint16_t line;
     int32_t a;
-    int32_t b;
-    int line;
 };
 
 struct Program {

@@ -15,39 +15,45 @@ void Vm::load(const Program* p, uint64_t seed) {
     for (auto& v : sense) v = 0;
     sense[S_SEEN_DIR] = -1;
     sense[S_HIT_DIR] = -1;
+    sense[S_TRIPX] = -1;
+    sense[S_TRIPY] = -1;
     rng_.reseed(seed);
 }
 
 Action Vm::run(int budget, bool& tripped) {
     tripped = false;
     if (!prog_ || prog_->code.empty()) { tripped = true; return Action(); }
-    const auto& code = prog_->code;
-    const int n = (int)code.size();
+    const Instr* const code = prog_->code.data();
+    const int n = (int)prog_->code.size();
+    int32_t* const stack = stack_;
+    int32_t* const vars = vars_;
+    int32_t* const mem = mem_;
+    int32_t* const s = sense;
+    int pc = pc_;
+    int sp = sp_;
 
-#define PUSH(v) do { if (sp_ >= kStack) { sp_ = 0; pc_ = 0; tripped = true; return Action(); } stack_[sp_++] = (v); } while (0)
-#define POP() (sp_ > 0 ? stack_[--sp_] : 0)
+#define PUSH(v) do { if (sp >= kStack) { sp_ = 0; pc_ = 0; tripped = true; return Action(); } stack[sp++] = (v); } while (0)
+#define POP() (sp > 0 ? stack[--sp] : 0)
 
-    int steps = 0;
-    while (steps < budget) {
-        if (pc_ >= n) pc_ = 0; // falling off the end restarts the script
-        const Instr& in = code[pc_++];
-        ++steps;
+    for (int steps = 0; steps < budget; ++steps) {
+        if (pc >= n) pc = 0; // falling off the end restarts the script
+        const Instr in = code[pc++];
         switch (in.op) {
             case Op::Push: PUSH(in.a); break;
-            case Op::LoadVar: PUSH(vars_[in.a]); break;
-            case Op::StoreVar: vars_[in.a] = POP(); break;
+            case Op::LoadVar: PUSH(vars[in.a]); break;
+            case Op::StoreVar: vars[in.a] = POP(); break;
             case Op::LoadMem: {
-                int32_t i = POP();
-                PUSH(mem_[((i % kMemSize) + kMemSize) % kMemSize]);
+                const uint32_t idx = (uint32_t)POP() & (uint32_t)(kMemSize - 1);
+                PUSH(mem[idx]);
                 break;
             }
             case Op::StoreMem: {
-                int32_t v = POP();
-                int32_t i = POP();
-                mem_[((i % kMemSize) + kMemSize) % kMemSize] = v;
+                const int32_t v = POP();
+                const uint32_t idx = (uint32_t)POP() & (uint32_t)(kMemSize - 1);
+                mem[idx] = v;
                 break;
             }
-            case Op::LoadSense: PUSH(sense[in.a]); break;
+            case Op::LoadSense: PUSH(s[in.a]); break;
             case Op::Add: { int64_t b = POP(), a = POP(); PUSH(wrap(a + b)); break; }
             case Op::Sub: { int64_t b = POP(), a = POP(); PUSH(wrap(a - b)); break; }
             case Op::Mul: { int64_t b = POP(), a = POP(); PUSH(wrap(a * b)); break; }
@@ -73,27 +79,28 @@ Action Vm::run(int budget, bool& tripped) {
             }
             case Op::Dist: {
                 int64_t y = POP(), x = POP();
-                int64_t dx = x - sense[S_X], dy = y - sense[S_Y];
+                int64_t dx = x - s[S_X], dy = y - s[S_Y];
                 PUSH(wrap((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy)));
                 break;
             }
-            case Op::Jmp: pc_ = in.a; break;
-            case Op::Jz: { if (POP() == 0) pc_ = in.a; break; }
+            case Op::Jmp: pc = in.a; break;
+            case Op::Jz: { if (POP() == 0) pc = in.a; break; }
             case Op::Act: {
                 Action act;
                 act.kind = (ActKind)in.a;
                 switch (act.kind) {
                     case ActKind::Turn: {
-                        int d = sense[S_DIR];
-                        if (in.b == 0) { int32_t v = POP(); d = ((v % 4) + 4) % 4; }
-                        else if (in.b == 1) d = (d + 3) % 4;
-                        else if (in.b == 2) d = (d + 1) % 4;
-                        else d = (d + 2) % 4;
+                        int d = s[S_DIR];
+                        if (in.b == 0) { d = (int)((uint32_t)POP() & 3u); }
+                        else if (in.b == 1) d = (d + 3) & 3;
+                        else if (in.b == 2) d = (d + 1) & 3;
+                        else d = (d + 2) & 3;
                         act.a = d;
                         break;
                     }
                     case ActKind::ScanAhead:
                     case ActKind::Attack:
+                    case ActKind::Build:
                         act.a = POP();
                         break;
                     case ActKind::ScanAt:
@@ -102,12 +109,16 @@ Action Vm::run(int budget, bool& tripped) {
                         break;
                     default: break;
                 }
+                pc_ = pc;
+                sp_ = sp;
                 return act;
             }
         }
     }
 #undef PUSH
 #undef POP
+    pc_ = pc;
+    sp_ = sp;
     tripped = true;
     return Action();
 }

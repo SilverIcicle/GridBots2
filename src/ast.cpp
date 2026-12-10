@@ -13,10 +13,13 @@ const NamedValue kSenses[] = {
     {"seen", S_SEEN}, {"seen_dir", S_SEEN_DIR}, {"ok", S_ACT_OK},
     {"attacked", S_ATTACKED}, {"hit_dir", S_HIT_DIR},
     {"tick", S_TICK}, {"alive", S_ALIVE},
-    {"width", S_WIDTH}, {"height", S_HEIGHT}, {"maxenergy", S_MAXENERGY}};
+    {"width", S_WIDTH}, {"height", S_HEIGHT}, {"maxenergy", S_MAXENERGY},
+    {"tripx", S_TRIPX}, {"tripy", S_TRIPY}, {"clone", S_CLONE}, {"isshielded", S_ISSHIELDED}};
 
 const NamedValue kConsts[] = {
-    {"empty", 0}, {"wall", 1}, {"battery", 2}, {"enemy", 3},
+    {"empty", 0}, {"wall", 1}, {"battery", 2}, {"enemy", 3}, {"mine", 4}, {"turret", 5},
+    {"decoy", 6}, {"charger", 7}, {"tripwire", 8}, {"smoke", 9}, {"portal", 10},
+    {"shockwave", 11}, {"snare", 12}, {"bomb", 13}, {"harvester", 14}, {"harvestor", 14}, {"shield", 15},
     {"north", 0}, {"east", 1}, {"south", 2}, {"west", 3}};
 } // namespace
 
@@ -158,6 +161,10 @@ void printStmt(const Stmt& s, int indent, std::string& out) {
                     else out += "turn " + ex(s.args[0], 0);
                     break;
                 case ActKind::ScanAhead: out += "scan ahead " + ex(s.args[0], 0); break;
+                case ActKind::Build:
+                    if (s.args[0].k == EK::Const) out += "build " + s.args[0].name; // "build wall", lower case like the docs
+                    else out += "build " + ex(s.args[0], 0);
+                    break;
                 case ActKind::ScanAt: out += "scan at " + ex(s.args[0], 0) + ", " + ex(s.args[1], 0); break;
                 case ActKind::Attack:
                     if (s.args[0].k == EK::Num && s.args[0].v == 1) out += "attack";

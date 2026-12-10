@@ -24,14 +24,19 @@ enum class Tier : uint8_t { Clone, Micro, Local, Macro, Prune };
 const char* tierName(Tier t);
 
 struct MutateLimits {
-    int maxStatements = 150;
+    int maxStatements = 300;
     int maxDepth = 8;
     int attempts = 40; // retries before giving up on a tier
+    bool build = false; // offer "build" as a new action (set when build_cost > 0)
+    // Build types mutation may write (build_types), in this fixed order whatever order they were
+    // listed in: wall mine turret decoy charger tripwire smoke. Empty = auto: follow build_allowed.
+    std::vector<std::string> buildTypes;
 };
 
 // On success `out` holds the mutant and `summary` lists the edits, e.g.
 // "number 200 -> 250; wrap 'attack' in if seen == ENEMY".
-bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, Block& out, std::string& summary);
+bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, Block& out, std::string& summary,
+            Program* outProg = nullptr);
 
 // Every single-step simplification of a script, largest removal first: delete a
 // statement or block, unwrap an if/while to one of its bodies, drop an else or an
@@ -39,6 +44,7 @@ bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, B
 // Used by the prune pass, which keeps only the ones that change no battle.
 struct Simplification {
     Block ast;
+    Program prog;
     std::string what;  // e.g. "delete 'v1 = x'"
     int removed = 0;   // statements removed
 };

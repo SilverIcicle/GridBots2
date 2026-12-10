@@ -60,7 +60,7 @@ std::vector<Tok> lex(const std::string& src) {
 bool isKeyword(const std::string& s) {
     static const std::set<std::string> k = {
         "if", "then", "else", "elif", "end", "while", "break", "and", "or", "not",
-        "move", "turn", "scan", "attack", "defend", "refuel", "wait",
+        "move", "turn", "scan", "attack", "defend", "refuel", "build", "wait",
         "left", "right", "back", "ahead", "forward", "at",
         "mem", "rand", "abs", "min", "max", "dist"};
     return k.count(s) > 0;
@@ -108,7 +108,12 @@ struct Parser {
         return a;
     }
     Expr notExpr() {
-        if (acceptKw("not")) return makeNot(notExpr());
+        if (acceptKw("not")) {
+            if (++depth > 40) fail("expression nested too deeply");
+            Expr e = makeNot(notExpr());
+            --depth;
+            return e;
+        }
         return cmpExpr();
     }
     Expr cmpExpr() {
@@ -154,9 +159,11 @@ struct Parser {
     }
     Expr unary() {
         if (acceptOp("-")) {
+            if (++depth > 40) fail("expression nested too deeply");
             Expr e;
             e.k = EK::Neg;
             e.kids.push_back(unary());
+            --depth;
             return e;
         }
         return primary();
@@ -209,11 +216,13 @@ struct Parser {
     }
 
     // ---- statements ----
+    int stmtDepth = 0;
     Block block() {
+        if (++stmtDepth > 64) fail("blocks nested too deeply");
         Block b;
         for (;;) {
             skipNL();
-            if (cur().t == T::End || isKw("end") || isKw("else") || isKw("elif")) return b;
+            if (cur().t == T::End || isKw("end") || isKw("else") || isKw("elif")) { --stmtDepth; return b; }
             b.push_back(statement());
             if (!isNL()) fail("unexpected " + tokText() + " after command");
         }
@@ -305,6 +314,12 @@ struct Parser {
             st.args.push_back(isNL() ? makeNum(1) : expr());
             return st;
         }
+        if (s == "build") { // build wall (the type is a value, so later types such as mines fit in)
+            Stmt st = action(ActKind::Build, line);
+            if (isNL()) fail("'build' needs a type, for example: build wall");
+            st.args.push_back(expr());
+            return st;
+        }
         if (s == "attack") {
             Stmt st = action(ActKind::Attack, line);
             if (!acceptKw("ahead")) acceptKw("forward");
@@ -354,7 +369,7 @@ struct Codegen {
     int here() const { return (int)prog.code.size(); }
     int emit(Op op, int a = 0, int b = 0) {
         if (here() >= kMaxCode) fail("program too large");
-        prog.code.push_back({op, a, b, line});
+        prog.code.push_back({op, (uint8_t)b, (uint16_t)(line > 65535 ? 65535 : line), (int32_t)a});
         return here() - 1;
     }
     int varIndex(const std::string& name) {
@@ -393,6 +408,7 @@ struct Codegen {
                         break;
                     case ActKind::ScanAhead:
                     case ActKind::Attack:
+                    case ActKind::Build:
                         expr(s.args[0]);
                         emit(Op::Act, (int)s.act);
                         break;

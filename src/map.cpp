@@ -91,6 +91,7 @@ void reachable(const std::vector<char>& m, int w, int h, int sx, int sy, std::ve
 } // namespace
 
 std::vector<char> generateMaze(int w, int h, int density, uint64_t seed) {
+    if (w <= 0 || h <= 0) return {};
     std::vector<char> m((size_t)w * h, 0);
     density = std::max(0, std::min(35, density));
     if (w < 5 || h < 5 || density == 0) return m;
@@ -116,23 +117,22 @@ std::vector<char> generateMaze(int w, int h, int density, uint64_t seed) {
 
         ++mark;
         cells.clear();
+        bool ok = true;
         auto add = [&](int x, int y) {
             const int i = y * w + x;
+            if (near[i]) { ok = false; return; }
             if (stamp[i] != mark) { stamp[i] = mark; cells.push_back(i); }
         };
         for (auto& c : piece) {
             const int x = ox + c.first, y = oy + c.second;
             add(x, y);
+            if (!ok) break;
             add(w - 1 - x, y);
+            if (!ok) break;
             add(x, h - 1 - y);
+            if (!ok) break;
             add(w - 1 - x, h - 1 - y);
-        }
-        // Rejected if it overlaps or touches (even diagonally) another piece, i.e. if any
-        // of its tiles is next to an existing wall.
-        bool ok = true;
-        for (int i : cells) {
-            const int x = i % w, y = i / w;
-            if (x < 1 || y < 1 || x > w - 2 || y > h - 2 || near[i]) { ok = false; break; }
+            if (!ok) break;
         }
         if (!ok) continue;
         for (int i : cells) {

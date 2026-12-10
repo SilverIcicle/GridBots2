@@ -47,7 +47,9 @@ void walkExpr(Expr& e, std::vector<Expr*>& out) {
 
 void collectExprs(Block& b, std::vector<Expr*>& out) {
     for (auto& s : b) {
-        for (auto& a : s.args) walkExpr(a, out);
+        // "build wall" keeps its type: "build enemy" would only ever fail
+        if (!(s.k == SK::Act && s.act == ActKind::Build))
+            for (auto& a : s.args) walkExpr(a, out);
         for (auto& inner : s.blocks) collectExprs(inner, out);
     }
 }
@@ -71,6 +73,12 @@ bool hasAction(const Block& b) {
         for (auto& inner : s.blocks) if (hasAction(inner)) return true;
     }
     return false;
+}
+
+int countStmt(const Stmt& s) {
+    int n = 1;
+    for (auto& inner : s.blocks) n += countStatements(inner);
+    return n;
 }
 
 // First line of a statement as it would print, for mutation summaries.
@@ -121,9 +129,50 @@ struct Gen {
         return (int)w.size() - 1;
     }
 
+    int pickv(const std::vector<double>& w) { // same draw as pick(), for a list built at run time
+        double total = 0;
+        for (double x : w) total += x;
+        double u = r.unit() * total;
+        for (size_t i = 0; i < w.size(); ++i) {
+            if (u < w[i]) return (int)i;
+            u -= w[i];
+        }
+        return (int)w.size() - 1;
+    }
+    bool has(const char* t) const {
+        for (auto& s : types) if (s == t) return true;
+        return false;
+    }
+    // Scan results conditions can compare seen with. Newer types join only when
+    // in build_types, so runs without them draw exactly as before.
+    std::vector<const char*> cellNames() const {
+        std::vector<const char*> c = {"enemy", "battery", "wall", "empty", "turret", "mine"};
+        if (has("charger")) c.push_back("charger");
+        if (has("smoke")) c.push_back("smoke");
+        if (has("snare")) c.push_back("snare");
+        if (has("bomb")) c.push_back("bomb");
+        if (has("harvester")) c.push_back("harvester");
+        return c;
+    }
     Expr cell() {
-        static const char* c[] = {"enemy", "battery", "wall", "empty"};
+        static const char* c[] = {"enemy", "battery", "wall", "empty", "turret", "mine"};
+        if (build) { // seen == MINE: a mine clicked
+            std::vector<double> w = {3, 2, 2, 1, 1, 1};
+            const auto names = cellNames();
+            w.resize(names.size(), 1);
+            return makeConst(names[pickv(w)]);
+        }
         return makeConst(c[pick({3, 2, 2, 1})]);
+    }
+    // A build type from build_types. With only the first three types this is the original
+    // uniform draw; with any newer type, mine and turret are twice as likely as the rest.
+    Expr buildType() {
+        bool newer = false;
+        for (auto& t : types) newer = newer || !(t == "wall" || t == "mine" || t == "turret");
+        if (!newer) return makeConst(types[r.below((int)types.size())].c_str());
+        std::vector<double> w;
+        for (auto& t : types) w.push_back(t == "mine" || t == "turret" ? 2 : 1);
+        return makeConst(types[pickv(w)].c_str());
     }
     Expr direction() {
         static const char* d[] = {"north", "east", "south", "west"};
@@ -135,7 +184,17 @@ struct Gen {
     }
 
     Expr cond() {
-        switch (pick({4, 1, 2, 1, 2, 1, 1, 2, 1, 1, 0.5, 0.5, 0.5, vars.empty() ? 0.0 : 1.0})) {
+        // With tripwires available, conditions can also ask whether one was crossed (tripx > -1);
+        // with decoys, whether this robot is a clone. Without them the draw is the original one.
+        std::vector<double> w = {4, 1, 2, 1, 2, 1, 1, 2, 1, 1, 0.5, 0.5, 0.5, vars.empty() ? 0.0 : 1.0};
+        const int tripK = build && has("tripwire") ? (w.push_back(1), (int)w.size() - 1) : -1;
+        const int cloneK = build && has("decoy") ? (w.push_back(1), (int)w.size() - 1) : -1;
+        const int shieldK = build && has("shield") ? (w.push_back(1), (int)w.size() - 1) : -1;
+        const int k = pickv(w);
+        if (k == tripK) return makeBin(Op::Ge, makeSense(S_TRIPX), makeNum(0));
+        if (k == cloneK) return r.below(2) ? makeSense(S_CLONE) : makeNot(makeSense(S_CLONE));
+        if (k == shieldK) return r.below(2) ? makeSense(S_ISSHIELDED) : makeNot(makeSense(S_ISSHIELDED));
+        switch (k) {
             case 0: return makeBin(Op::Eq, makeSense(S_SEEN), cell());
             case 1: return makeBin(Op::Ne, makeSense(S_SEEN), cell());
             case 2: return makeBin(Op::Lt, makeSense(S_ENERGY), makeNum(50 * r.range(2, 9)));
@@ -151,14 +210,20 @@ struct Gen {
             case 11: return makeBin(Op::Eq, makeBin(Op::Mod, makeSense(S_TICK), makeNum(r.range(2, 20))), makeNum(0));
             case 12: return makeBin(Op::Eq, makeSense(S_SEEN_DIR), direction());
             default: {
+                if (vars.empty()) return makeSense(S_ATTACKED);
                 static const Op ops[] = {Op::Eq, Op::Gt, Op::Lt};
                 return makeBin(ops[r.below(3)], makeVar(vars[r.below((int)vars.size())]), makeNum(r.range(0, 10)));
             }
         }
     }
 
+    bool build = false; // offer "build"; off keeps the draws of runs from before building existed
+    std::vector<std::string> types = {"wall", "mine", "turret"}; // build_types
+
     Stmt action() {
-        switch (pick({4, 2, 2, 1, 1, 1, 3, 3, 1, 1.5, 1, 0.3})) {
+        const int k = build ? pick({4, 2, 2, 1, 1, 1, 3, 3, 1, 1.5, 1, 0.3, 2})
+                            : pick({4, 2, 2, 1, 1, 1, 3, 3, 1, 1.5, 1, 0.3});
+        switch (k) {
             case 0: return makeAct(ActKind::Move);
             case 1: { Stmt s = makeAct(ActKind::Turn); s.turnMode = 1; return s; }
             case 2: { Stmt s = makeAct(ActKind::Turn); s.turnMode = 2; return s; }
@@ -173,6 +238,7 @@ struct Gen {
             case 8: return makeAct(ActKind::Defend);
             case 9: return makeAct(ActKind::Refuel);
             case 10: return scanAt();
+            case 12: return makeAct(ActKind::Build, buildType());
             default: return makeAct(ActKind::Idle);
         }
     }
@@ -308,15 +374,40 @@ bool opConst(Block& b, Gen& g, Note& n) {
     std::vector<Expr*> all, cand;
     collectExprs(b, all);
     for (Expr* e : all) if (e->k == EK::Const) cand.push_back(e);
+    const size_t plain = cand.size();
+    if (g.build && g.types.size() > 1) { // with building on, a build can switch to another type in build_types
+        std::vector<StmtRef> stmts;
+        collectStmts(b, stmts);
+        for (auto& r : stmts) {
+            Stmt& s = r.get();
+            if (s.k == SK::Act && s.act == ActKind::Build && !s.args.empty() && s.args[0].k == EK::Const)
+                cand.push_back(&s.args[0]);
+        }
+    }
     if (cand.empty()) return false;
-    Expr* e = cand[g.r.below((int)cand.size())];
-    static const char* cells[] = {"empty", "wall", "battery", "enemy"};
+    const size_t pickIdx = (size_t)g.r.below((int)cand.size());
+    Expr* e = cand[pickIdx];
+    std::vector<const char*> cells = {"empty", "wall", "battery", "enemy", "mine", "turret"};
+    if (g.has("charger")) cells.push_back("charger");
+    if (g.has("smoke")) cells.push_back("smoke");
+    if (g.has("snare")) cells.push_back("snare");
+    if (g.has("bomb")) cells.push_back("bomb");
+    if (g.has("harvester")) cells.push_back("harvester");
     static const char* dirs[] = {"north", "east", "south", "west"};
-    const bool isDir = e->name == "north" || e->name == "east" || e->name == "south" || e->name == "west";
-    const char** fam = isDir ? dirs : cells;
+    const std::vector<std::string>& types = g.types;
     const std::string before = exprText(*e);
+    if (pickIdx >= plain) {
+        int nv;
+        do nv = g.r.below((int)types.size()); while (types[nv] == e->name);
+        *e = makeConst(types[nv].c_str());
+        n = "constant " + before + " -> " + exprText(*e);
+        return true;
+    }
+    const bool isDir = e->name == "north" || e->name == "east" || e->name == "south" || e->name == "west";
+    const char* const* fam = isDir ? dirs : cells.data();
+    const int famSize = isDir || !g.build ? 4 : (int)cells.size();
     int nv;
-    do nv = g.r.below(4); while (nv == e->v);
+    do nv = g.r.below(famSize); while (std::string(fam[nv]) == e->name);
     *e = makeConst(fam[nv]);
     n = "constant " + before + " -> " + exprText(*e);
     return true;
@@ -351,7 +442,7 @@ bool opDelete(Block& b, Gen& g, Note& n) {
     std::vector<StmtRef> all;
     collectStmts(b, all);
     StmtRef r = all[g.r.below((int)all.size())];
-    if (countStatements(Block{r.get()}) >= countStatements(b)) return false;
+    if (countStmt(r.get()) >= countStatements(b)) return false;
     n = "delete " + brief(r.get());
     r.block->erase(r.block->begin() + r.index);
     return true;
@@ -502,7 +593,7 @@ bool opDeleteCompound(Block& b, Gen& g, Note& n) {
     for (auto& r : all) if (r.get().k == SK::If || r.get().k == SK::While) cand.push_back(r);
     if (cand.empty()) return false;
     StmtRef r = cand[g.r.below((int)cand.size())];
-    if (countStatements(Block{r.get()}) >= countStatements(b)) return false;
+    if (countStmt(r.get()) >= countStatements(b)) return false;
     n = "delete block " + brief(r.get());
     r.block->erase(r.block->begin() + r.index);
     return true;
@@ -537,10 +628,18 @@ bool applyOne(Tier t, Block& b, Gen& g, Note& n) {
 
 } // namespace
 
-bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, Block& out, std::string& summary) {
-    if (tier == Tier::Clone) { out = parent; summary = "clone"; return true; }
+bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, Block& out, std::string& summary,
+            Program* outProg) {
+    if (tier == Tier::Clone) {
+        out = parent;
+        if (outProg) { CompileError e; compileAst(out, *outProg, e); }
+        summary = "clone";
+        return true;
+    }
     const std::string parentText = printScript(parent);
     Gen g(rng);
+    g.build = lim.build;
+    if (!lim.buildTypes.empty()) g.types = lim.buildTypes;
     for (int attempt = 0; attempt < lim.attempts; ++attempt) {
         Block m = parent;
         g.refresh(m);
@@ -560,6 +659,7 @@ bool mutate(const Block& parent, Tier tier, Rng& rng, const MutateLimits& lim, B
         if (!compileAst(m, p, e)) continue; // e.g. a moved 'break' left its loop
         if (printScript(m) == parentText) continue;
         out = std::move(m);
+        if (outProg) *outProg = std::move(p);
         summary.clear();
         for (size_t i = 0; i < notes.size(); ++i) summary += (i ? "; " : "") + notes[i];
         return true;
@@ -587,6 +687,7 @@ std::vector<Simplification> simplifications(const Block& root) {
         s.removed = total - countStatements(m);
         s.what = std::move(what);
         s.ast = std::move(m);
+        s.prog = std::move(p);
         out.push_back(std::move(s));
     };
     for (size_t k = 0; k < refs.size(); ++k) {

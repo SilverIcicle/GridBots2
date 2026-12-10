@@ -10,6 +10,13 @@
 
 namespace gb {
 
+extern const char* const kBuildNames[13]; // build types in bit order: wall..portal, shockwave snare bomb harvester shield
+std::string buildListText(int mask);    // "wall, mine" or "none"
+struct EvolveSettings;
+// Mutation limits for a run: building on when build_cost > 0, and only build_types that
+// build_allowed permits (building off for mutation when none are left).
+MutateLimits mutateLimitsFor(const EvolveSettings& s);
+
 // Default worker count: half the hardware threads (more threads measured slower).
 inline int defaultThreads() {
     return std::max(1, (int)std::thread::hardware_concurrency() / 2);
@@ -29,8 +36,10 @@ struct ScoreWeights {
 };
 
 std::vector<double> scoreBattle(const Arena& a, const ScoreWeights& w);
+std::vector<double> scoreBattle(const Arena& a, const ScoreWeights& w, const std::vector<int>& rk);
 
 struct EvolveSettings {
+    EvolveSettings() { rules.buildCost = 20; } // evolution runs build by default; plain battles keep Rules' 0
     Rules rules;
     ScoreWeights weights;
     MutateLimits limits;
@@ -58,6 +67,28 @@ struct EvolveSettings {
     // change nothing in any of `pruneRounds` test battles (dead code only).
     int pruneEvery = 25;           // 0 = off
     int pruneRounds = 100;
+    // Neutral filter: a child that behaves exactly like the champion (same moves, energy and
+    // results in every one of `neutralRounds` test battles) is re-mutated, up to
+    // `neutralRetries` more tries. If it is still identical it fights but cannot take over,
+    // so lucky copies no longer steer the lineage. neutralRounds 0 = off.
+    int neutralRounds = 20;
+    int neutralRetries = 3;
+    // Held-out check: the champion against bots selection never uses, on fixed seeds.
+    // Training score rising while this stays flat means it is fitting its opponents.
+    std::string holdout = "scavenger, wanderer, camper";
+    int holdoutEvery = 25;   // 0 = off
+    int holdoutRounds = 100;
+    // Archive of past champions: one is added every `archiveEvery` generations and the
+    // archive is thinned to `archiveSize`, keeping a spread from oldest to newest.
+    int archiveEvery = 1000; // 0 = off
+    int archiveSize = 12;
+    // History check: does the champion beat each archived champion on its home turf
+    // (champion vs three copies of it, compared with the old champion in the same spot)?
+    int historyEvery = 250;  // 0 = off
+    int historyRounds = 40;
+    // Gauntlet seats (0-3) filled by randomly drawn archived champions instead of the
+    // outsider bots, so a child that forgets how to beat older versions loses fitness.
+    int outsiderPast = 1;
     int benchEvery = 25;    // test the champion against the sample bots every N generations (0 = off)
     int benchRounds = 100;
     int replayEvery = 0;    // save a replay of round 1 every N generations (0 = off)
