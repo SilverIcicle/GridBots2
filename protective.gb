@@ -1,0 +1,367 @@
+# Protective: a defensive bot. It walls itself in while the aggressive bots fight each other,
+# then comes out to finish the survivors. Tuned for maze, build_cost = 20, all build types allowed.
+# Against hunter, challenger and champion it scores about 7.1 points a battle (they score 4.2 to
+# 6.1) and wins more than half its battles. It needs walls; harvester, shockwave and shield help
+# when they are allowed. If building is off it notices on its first wall and plays like rational.gb.
+#
+#   Harvester: built on tick 1 (it feeds 4 energy a tick, 500 in all, from anywhere). It then
+#             steps one tile away from it, so the harvester is not next to the fortress.
+#   Fortress: it looks at its four neighbors and builds a wall on each open one (a maze
+#             tile usually needs one to three). Melee bots never attack walls, so nothing can touch
+#             it. It waits there until tick 150, or until only one enemy is left. If a battery is
+#             next door it moves onto it first and keeps it as a reserve.
+#   Break out: it attacks one of its own walls until it breaks (three hits by default).
+#   Hunt:     it moves and finds batteries like rational.gb: it scans the four straight lines
+#             around it, fetches a battery in sight, and walks to the end of the longest open line.
+#   Shockwave: an enemy found 1 or 2 tiles away is hit with a shockwave (it hits everything within
+#             2 tiles, so it lands before the enemy can reach striking range), at most 8 a battle.
+#             When hit from the side or behind, a shockwave hits back without spending a tick
+#             turning.
+#   Shield:   after it is hit, with energy below 400, it raises a shield on the next free tick
+#             (the tick after its counterattack). With energy below 250 it also raises one before
+#             attacking an enemy right ahead. The shield takes the next hit, so the robot can keep
+#             attacking.
+#
+# Measured in mazes (6000 battles per field; points per battle lost by removing each part):
+#   harvester 1.5 to 2.5, shockwave 0.1 to 0.5, shield 0.1 to 1.0 (but -0.1 against three hunters
+#   and against three copies of an evolved shield-and-portal hunter). Walls are the trade-off: they
+#   raise the win rate in every field (54% against hunter + challenger + champion, 67% against three
+#   champions) and win on points against champions, but cost 0.2 to 1.0 points elsewhere, where
+#   farming kills pays more than hiding. The 150 in "tick > 150" sets it: lower scores more points,
+#   higher wins more battles.
+#
+# To evolve from it, max_statements must be at least 225 (it has 225 statements; mutants over the limit
+# are rejected). The default is 300; if lower, the GUI's New run offers to raise it.
+#
+# One action per pass, so the fight checks run every tick. State between passes:
+#   la   last action: 1 move 2 attack 3 sweep scan 4 scan ahead 5 refuel 6 turn 7 shield
+#        8 shockwave 9 harvester 10 seal scan 11 seal build 12 wait
+#   ph   1 harvester, 6 stepping away from it, 2 walling in, 3 walled in, 4 breaking out, 5 out
+#   fc   fight action for this pass (1 shockwave, 2 shield)
+#   sk   side being walled (0-3);  ss 1 = build on side sk;  bf  failed builds on this side
+#   cs   sides closed;  wb  1 once a wall has been built;  nb  1 + side of a battery next door
+#   mem[20 + side]  1 maze wall, 2 our wall
+#   hv   harvester tries left (-1 = built);  sw  shockwaves used;  ns  1 = shield not allowed
+#   et   tick an enemy was seen 1-2 tiles away;  th  tick of the last threat;  ah  tick it was last hit
+#   rf   1 = no battery underfoot (0 = standing on one we kept)
+#   gt, tx, ty, nt, ray, rd, d, came, best, blen, rs, sx, sy, want, ft: movement as in rational.gb
+
+# ================= read what the last action told us =================
+if la == 3 then
+  if seen == BATTERY and gt != 1 then
+    tx = sx
+    ty = sy
+    gt = 1
+    nt = 0
+  elif seen == ENEMY then
+    if d == 1 then ft = rd + 1
+    if d <= 2 then et = tick
+    if d <= 4 then th = tick
+  end
+  if gt == 0 then
+    if seen == WALL or seen == ENEMY or d >= 6 then
+      mem[rd] = d - (d < 6 or seen == WALL or seen == ENEMY)
+      if rd != came and mem[rd] > blen then
+        best = rd
+        blen = mem[rd]
+      end
+      ray = ray + 1
+      d = 1
+    else
+      d = d + 1
+    end
+    rd = (dir + ray) % 4
+  end
+elif la == 9 then
+  hv = hv - 1
+  if ok then
+    hv = -1                # built
+    if ph == 1 then
+      ph = 6               # step away from it, so it is not next to the fortress
+      bf = 0
+    end
+  elif hv == 0 and ph == 1 then
+    ph = 2                 # no room or not allowed: wall in without it
+  end
+elif ph < 5 or ph == 6 then
+  if la == 10 then
+    if seen == WALL then
+      mem[20 + sk] = 1
+      cs = cs + 1
+      sk = sk + 1
+    elif seen == EMPTY then
+      ss = 1
+    elif seen == ENEMY then
+      ft = sk + 1
+    elif seen == BATTERY and nb == 0 then
+      nb = sk + 1
+    else
+      sk = sk + 1
+    end
+  elif la == 11 then
+    ss = 0
+    if ok then
+      mem[20 + sk] = 2
+      wb = 1
+      cs = cs + 1
+      sk = sk + 1
+      bf = 0
+    elif wb == 0 then
+      sk = 4               # the first wall failed: building is off or walls are not allowed
+      if hv == 0 then
+        sw = 8             # no harvester either: building is off, so skip shockwave and shield
+        ns = 1
+      end
+    else
+      bf = bf + 1
+      if bf >= 3 then
+        sk = sk + 1
+        bf = 0
+      end
+    end
+  elif la == 0 then
+    came = -1
+    rs = 1
+    hv = 5
+    ph = 1
+    rf = 1
+  end
+elif la == 4 then
+  if seen == ENEMY then
+    th = tick
+    ft = dir + 1
+  end
+  if seen == WALL and gt > 0 then
+    gt = 0
+    rs = 1
+  end
+elif la == 5 then
+  gt = 0
+  rs = 1
+elif la == 8 then
+  if not ok then sw = 8
+elif la == 7 then
+  if not ok then ns = 1
+end
+if gt > 0 then
+  nt = nt + 1
+  if nt > 60 or (gt == 2 and x == tx and y == ty) then
+    gt = 0
+    rs = 1
+  end
+end
+# fc: 1 = shockwave an enemy 1-2 tiles away, 2 = raise a shield (worked out only near a threat)
+fc = 0
+if tick - th < 3 then
+  if et > 0 and tick - et <= 1 and sw < 8 and energy > 60 then
+    fc = 1
+  elif tick - ah < 3 and energy < 400 and energy > 80 and not isshielded and ns == 0 then
+    fc = 2
+  end
+end
+if rs then
+  ray = 0
+  d = 1
+  rd = dir
+  rs = 0
+  best = rand(4)
+  blen = 0
+end
+
+# ================= choose one action =================
+if attacked then
+  th = tick
+  ah = tick
+  if dir == hit_dir then
+    attack
+    la = 2
+  elif sw < 8 and energy > 60 then
+    build shockwave
+    sw = sw + 1
+    la = 8
+  else
+    turn hit_dir
+    la = 6
+  end
+elif fc > 0 then
+  if fc == 1 then
+    et = 0
+    build shockwave
+    sw = sw + 1
+    la = 8
+  else
+    build shield
+    la = 7
+  end
+elif la == 2 and ok and ph != 4 then
+  attack
+  la = 2
+elif ft > 0 then
+  if dir != ft - 1 then
+    turn ft - 1
+    la = 6
+  elif energy < 250 and not isshielded and ns == 0 and energy > 80 and la != 7 then
+    build shield           # shield first: it takes the enemy's first hit while we attack
+    la = 7
+  else
+    attack
+    la = 2
+    ft = 0
+  end
+elif ph != 5 or hv > 0 then
+  # everything except plain hunting
+  if hv > 0 and (ph == 1 or ph == 5) then
+    if la == 9 then
+      turn right
+      la = 6
+    else
+      build harvester
+      la = 9
+    end
+  elif ph == 6 then
+    # move one tile away from the harvester, then wall in
+    if la == 1 and ok then
+      ph = 2
+      wait
+      la = 12
+    elif bf >= 4 then
+      ph = 2
+      wait
+      la = 12
+    elif la == 9 or la == 1 then
+      turn dir + 1 + (la == 9)
+      bf = bf + 1
+      la = 6
+    else
+      move
+      la = 1
+    end
+  elif ph == 3 then
+    if energy < 30 and rf == 0 then
+      refuel
+      rf = 1
+      la = 5
+    elif alive <= 2 or tick > 150 then
+      if rf == 0 and energy < 400 then
+        refuel
+        rf = 1
+        la = 5
+      else
+        ph = 4
+        wait
+        la = 12
+      end
+    else
+      wait
+      la = 12
+    end
+  elif ph == 2 then
+    if sk > 3 then
+      ph = 3
+      if cs < 4 then ph = 5    # could not close every side (building off?): don't sit in the open
+      wait
+      la = 12
+    elif nb > 0 then
+      # a battery next door: stand on it and wall in around it instead
+      if dir != nb - 1 then
+        turn nb - 1
+        la = 6
+      else
+        move
+        la = 1
+        if ok then
+          nb = -1
+          sk = 0
+          cs = 0
+          rf = 0
+        end
+      end
+    elif ss == 1 then
+      if dir != sk then
+        turn sk
+        la = 6
+      else
+        build wall
+        la = 11
+      end
+    else
+      scan at x + (sk == 1) - (sk == 3), y + (sk == 2) - (sk == 0)
+      la = 10
+    end
+  else
+    # break out through one of our own walls
+    want = 0
+    while mem[20 + want] != 2 and want < 3
+      want = want + 1
+    end
+    if la == 2 and not ok then
+      ph = 5               # the last attack found the wall gone
+      rs = 1
+      move
+      la = 1
+    elif dir != want then
+      turn want
+      la = 6
+    else
+      attack
+      la = 2
+    end
+  end
+elif la == 1 and not ok then
+  scan ahead 1
+  la = 4
+elif gt == 1 and x == tx and y == ty then
+  refuel
+  la = 5
+elif gt > 0 then
+  # walk: keep the current heading while it still closes the gap, else turn
+  want = dir
+  if dir == EAST then
+    if tx <= x then want = -1
+  elif dir == WEST then
+    if tx >= x then want = -1
+  elif dir == SOUTH then
+    if ty <= y then want = -1
+  elif ty >= y then
+    want = -1
+  end
+  if want < 0 then
+    if abs(tx - x) >= abs(ty - y) then
+      want = WEST
+      if tx > x then want = EAST
+    else
+      want = NORTH
+      if ty > y then want = SOUTH
+    end
+    turn want
+    la = 6
+  else
+    move
+    la = 1
+  end
+elif ray > 3 then
+  # sweep done: head for the end of the longest open line
+  if blen < 1 and came >= 0 then
+    best = came
+    blen = mem[came]
+  end
+  if blen < 1 then blen = 1
+  tx = x + ((best == EAST) - (best == WEST)) * blen
+  ty = y + ((best == SOUTH) - (best == NORTH)) * blen
+  came = (best + 2) % 4
+  gt = 2
+  nt = 0
+  if dir != best then
+    turn best
+    la = 6
+  else
+    move
+    la = 1
+  end
+else
+  # sweep: next tile on the current line
+  sx = x + ((rd == EAST) - (rd == WEST)) * d
+  sy = y + ((rd == SOUTH) - (rd == NORTH)) * d
+  scan at sx, sy
+  la = 3
+end
